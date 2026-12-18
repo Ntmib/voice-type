@@ -16,6 +16,7 @@ def load_client():
                                      "ApplicationServices", "Quartz")}):
         spec.loader.exec_module(client)
     client._log = Mock()
+    client.pyaudio.PyAudio.return_value.get_default_input_device_info.return_value = {"index": 1}
     client.overlay.DONE_MESSAGE = "Готово, вставляй текст"
     client.copy_text = Mock()
     client.notify = Mock()
@@ -112,7 +113,44 @@ class DictationTests(unittest.TestCase):
         c.stop_and_transcribe()
         self.assertFalse(c.busy)
         self.assertFalse(c.audio_frames)
-        c.pa.open.assert_called_once()
+        c.pyaudio.PyAudio.return_value.open.assert_called_once()
+
+    def test_microphone_recovers_from_portaudio_internal_error(self):
+        c = self.client
+        stale, fresh = Mock(), Mock()
+        stale.get_default_input_device_info.return_value = {"index": 1}
+        stale.open.side_effect = OSError(-9986, "Internal PortAudio error")
+        fresh.get_default_input_device_info.return_value = {"index": 3}
+        c.pyaudio.PyAudio.side_effect = [stale, fresh]
+        c.start_recording()
+        stale.terminate.assert_called_once()
+        self.assertTrue(c.recording)
+        self.assertEqual(fresh.open.call_args.kwargs["input_device_index"], 3)
+        c.stop_and_transcribe()
+        fresh.terminate.assert_called_once()
+        c.overlay.show_error.assert_called_once_with("Слишком коротко")
+
+    def test_default_microphone_is_refreshed_each_time(self):
+        c = self.client
+        first, second = Mock(), Mock()
+        c.pyaudio.PyAudio.side_effect = [first, second]
+        for index, backend in [(1, first), (3, second)]:
+            backend.get_default_input_device_info.return_value = {"index": index}
+            c.start_recording()
+            self.assertEqual(backend.open.call_args.kwargs["input_device_index"], index)
+            c.stop_and_transcribe()
+            backend.terminate.assert_called_once()
+
+    def test_unavailable_input_stops_after_one_retry(self):
+        c = self.client
+        backend = c.pyaudio.PyAudio.return_value
+        backend.get_default_input_device_info.side_effect = OSError(-9996, "No input")
+        c.start_recording()
+        self.assertEqual(backend.terminate.call_count, 2)
+        self.assertFalse(c.recording)
+        self.assertIsNone(c.pa)
+        c.overlay.show_error.assert_called_once_with("Микрофон недоступен")
+        c.copy_text.assert_not_called()
 
     def test_missing_model(self):
         with tempfile.TemporaryDirectory() as directory:

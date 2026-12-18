@@ -62,7 +62,7 @@ LEVEL_SMOOTHING = 0.4  # EMA: чем меньше, тем плавнее вол�
 recording = False
 recording_target = None
 audio_frames = []
-pa = pyaudio.PyAudio()
+pa = None
 stream = None
 _smoothed_level = 0.0
 _lock = threading.Lock()
@@ -168,6 +168,37 @@ def paste_if_unchanged(target):
         return False
 
 
+def _release_audio():
+    global pa, stream
+    backend, pa, stream = pa, None, None
+    if backend is not None:
+        try:
+            backend.terminate()
+        except Exception as error:
+            _log(f"#{attempt} audio_cleanup={type(error).__name__}")
+
+
+def _open_microphone():
+    """PortAudio caches device IDs. Resolve the current macOS input per take."""
+    global pa
+    for retry in range(2):
+        try:
+            pa = pyaudio.PyAudio()
+            device = pa.get_default_input_device_info()
+            mic = pa.open(format=FORMAT, channels=CHANNELS, rate=RATE,
+                          input=True, input_device_index=device["index"],
+                          frames_per_buffer=CHUNK, stream_callback=_audio_callback)
+            _log(f"#{attempt} input={device['index']} retry={retry}")
+            return mic
+        except Exception as error:
+            _release_audio()
+            audio_frames.clear()
+            if retry or not isinstance(error, OSError):
+                raise
+            _log(f"#{attempt} mic_retry={error.errno}")
+            time.sleep(0.12)
+
+
 def start_recording():
     global recording, audio_frames, stream, _smoothed_level, attempt, recording_target
     with _lock:
@@ -178,15 +209,13 @@ def start_recording():
     audio_frames = []
     _smoothed_level = 0.0
     try:
-        stream = pa.open(format=FORMAT, channels=CHANNELS, rate=RATE,
-                         input=True, frames_per_buffer=CHUNK,
-                         stream_callback=_audio_callback)
+        stream = _open_microphone()
     except Exception as e:
         with _lock:
             recording = False
         _log(f"#{attempt} mic={type(e).__name__} code={getattr(e, 'errno', None)}")
         overlay.show_error("Микрофон недоступен")
-        notify("Voice-Type", "Микрофон недоступен")
+        notify("Voice-Type", "Проверьте вход в настройках звука и доступ VoiceType к микрофону")
         return
     recording_target = focused_target()
     mode = "none" if not recording_target else (
@@ -207,9 +236,12 @@ def stop_and_transcribe():
     try:
         time.sleep(0.1)
         try:
-            stream.stop_stream()
+            try:
+                stream.stop_stream()
+            finally:
+                stream.close()
         finally:
-            stream.close()
+            _release_audio()
         pcm = b"".join(audio_frames)
         audio_frames.clear()
         recognize_and_copy(pcm, recording_target)
