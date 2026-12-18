@@ -7,7 +7,8 @@
 помощником по проекту.
 
 Voice-type — голосовой ввод в стиле Wispr Flow: Mac-клиент с
-пилюлей-индикатором и iPhone-шорткат диктуют через свой сервер
+пилюлей-индикатором распознаёт речь локально через Whisper Large V3 Turbo
+на GPU (Metal). iPhone-шорткат диктует через свой сервер
 (Deepgram + LLM-пунктуация), текст приходит в буфер обмена.
 
 ## Что читать при старте
@@ -21,25 +22,26 @@ Voice-type — голосовой ввод в стиле Wispr Flow: Mac-кли�
 
 ## О проекте
 
-Свой Wispr Flow без подписок: голос и текст ходят только через сервер
-владельца. Подробное описание и установка — в `README.md`.
+Свой Wispr Flow без подписок: для Mac сервер не требуется. Подробное описание и установка — в `README.md`.
 
 **Стек:** Python 3.10+ (сервер: FastAPI + uvicorn + httpx; Mac-клиент:
-pynput + pyaudio + PyObjC), Deepgram nova-3 (распознавание), OpenRouter
+pynput + pyaudio + PyObjC + whisper.cpp через C++17), Deepgram nova-3 (распознавание), OpenRouter
 gemini-2.5-flash-lite (пунктуация), nginx + systemd на VPS.
 
 **Модули:**
 - **server/** — API: POST /transcribe (аудио → Deepgram → LLM-пунктуация →
   текст), GET /health. Один файл `main.py`.
 - **clients/mac/** — клиент: `voice_type.py` (правый Cmd, запись,
-  сеть), `overlay.py` (пилюля с волной, AppKit в главном потоке),
-  `install.sh` (сборка VoiceType.app + launchd).
+  буфер), `overlay.py` (пилюля с волной, AppKit в главном потоке),
+  `local_whisper.py` управляет процессом `whisper_worker.cpp` через stdin/stdout,
+  `build-worker.sh` собирает его, `install.sh` проверяет веса и настраивает launchd.
 - **clients/ios/** — инструкция сборки шортката (кода нет).
 
 **Структура:**
 ```
 server/          main.py, requirements.txt, .env.example
-clients/mac/     voice_type.py, overlay.py, install.sh,
+clients/mac/     voice_type.py, overlay.py, install.sh, local_whisper.py,
+                 whisper_worker.cpp, build-worker.sh, test_local.py,
                  com.voicetype.agent.plist (шаблон), .env.example
 clients/ios/     README.md
 docs/            датированные спецификации (архив, не актуализировать)

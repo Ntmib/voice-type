@@ -2,28 +2,27 @@
 Voice-Type Mac Client
 Правый Command -> запись (пилюля с волной внизу экрана) -> транскрибация -> в буфер.
 
-Главный поток занят AppKit (overlay), клавиатура и сеть — в фоновых потоках.
+Главный поток занят AppKit (overlay), клавиатура и распознавание — в фоновых потоках.
 Запуск с флагом --demo прокручивает все состояния пилюли без микрофона.
 """
 
 import array
-import io
 import math
 import os
 import subprocess
 import sys
 import threading
 import time
-import wave
+from local_whisper import Whisper, RecognitionError
 
 try:
-    import pyaudio, requests, pyperclip
+    import pyaudio
     from pynput import keyboard
     from pynput.keyboard import Key
     import overlay
 except ImportError as e:
     print(f"Не хватает зависимости: {e}")
-    print("pip install pyaudio requests pyperclip pynput pyobjc-framework-Cocoa")
+    print("pip install pyaudio pynput pyobjc-framework-Cocoa")
     sys.exit(1)
 
 def _log(message):
@@ -36,24 +35,18 @@ def _log(message):
         pass
 
 
-def _load_env():
-    """Подхватить .env рядом со скриптом: агент запускается без оболочки."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+engine = Whisper(_log)
+busy = False
+attempt = 0
+
+
+def preload():
     try:
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, _, value = line.partition("=")
-                    os.environ.setdefault(key.strip(), value.strip())
-    except FileNotFoundError:
-        pass
+        engine.recognize()
+    except RecognitionError as error:
+        _log(str(error))
+        overlay.show_error(str(error))
 
-
-_load_env()
-
-API_URL = os.environ.get("VOICETYPE_URL", "")
-API_TOKEN = os.environ.get("VOICETYPE_TOKEN", "")
 
 TRIGGER_KEY = Key.cmd_r
 
@@ -109,10 +102,11 @@ def _audio_callback(data, frame_count, time_info, status):
 
 
 def start_recording():
-    global recording, audio_frames, stream, _smoothed_level
+    global recording, audio_frames, stream, _smoothed_level, attempt
     with _lock:
-        if recording:
+        if recording or busy:
             return
+        attempt += 1
         recording = True
     audio_frames = []
     _smoothed_level = 0.0
@@ -123,7 +117,7 @@ def start_recording():
     except Exception as e:
         with _lock:
             recording = False
-        print(f"Микрофон недоступен: {e}")
+        _log(f"#{attempt} mic={type(e).__name__} code={getattr(e, 'errno', None)}")
         overlay.show_error("Микрофон недоступен")
         notify("Voice-Type", "Микрофон недоступен")
         return
@@ -133,56 +127,68 @@ def start_recording():
 
 
 def stop_and_transcribe():
-    global recording, stream
+    global recording, stream, busy, audio_frames
     with _lock:
         if not recording:
             return
         recording = False
-    time.sleep(0.1)
-    if stream:
-        stream.stop_stream()
-        stream.close()
+        busy = True
+    try:
+        time.sleep(0.1)
+        try:
+            stream.stop_stream()
+        finally:
+            stream.close()
+        pcm = b"".join(audio_frames)
+        audio_frames.clear()
+        recognize_and_copy(pcm)
+    except Exception as error:
+        _log(f"#{attempt} capture={type(error).__name__}")
+        overlay.show_error("Ошибка записи")
+    finally:
         stream = None
-    if not audio_frames:
-        print("Пустая запись")
-        overlay.hide()
+        audio_frames.clear()
+        with _lock:
+            busy = False
+
+
+def copy_text(text):
+    # pyperclip uses AppKit from the worker thread on macOS. pbcopy avoids it.
+    subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"), check=True,
+                   env={**os.environ, "LC_ALL": "en_US.UTF-8"}, timeout=5)
+
+
+def recognize_and_copy(pcm):
+    duration = len(pcm) / (RATE * 2)
+    peak = max((_chunk_level(pcm[i:i + CHUNK * 2])
+                for i in range(0, len(pcm), CHUNK * 2)), default=0)
+    _log(f"#{attempt} audio={duration:.2f}s peak_level={peak:.2f}")
+    if duration < 0.25 or not peak:
+        overlay.show_error("Слишком коротко" if duration < 0.25 else "Не слышу голос")
+        return
+    if duration > 3600:
+        overlay.show_error("Запись дольше часа")
         return
 
     overlay.show_processing()
     beep("Pop")
-    print("Отправка...")
-
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(CHANNELS)
-        wf.setsampwidth(pa.get_sample_size(FORMAT))
-        wf.setframerate(RATE)
-        wf.writeframes(b"".join(audio_frames))
-    buf.seek(0)
-
-    headers = {}
-    if API_TOKEN:
-        headers["Authorization"] = f"Bearer {API_TOKEN}"
+    start = time.monotonic()
     try:
-        resp = requests.post(f"{API_URL}/transcribe",
-                             files={"file": ("audio.wav", buf, "audio/wav")},
-                             headers=headers, timeout=30)
-        resp.raise_for_status()
-        text = resp.json().get("text", "")
-    except Exception as e:
-        print(f"Ошибка: {e}")
-        overlay.show_error("Нет связи с сервером")
-        notify("Voice-Type", "Ошибка соединения")
+        text = engine.recognize(pcm)
+    except RecognitionError as error:
+        _log(f"#{attempt} {error}")
+        overlay.show_error(str(error))
         return
-
+    _log(f"#{attempt} inference={time.monotonic() - start:.2f}s chars={len(text)}")
     if not text:
-        print("Пустой результат")
-        overlay.show_error("Не удалось распознать")
-        notify("Voice-Type", "Не удалось распознать")
+        overlay.show_error("Речь не найдена")
         return
-
-    pyperclip.copy(text)
-    print(f"OK: {text[:80]}...")
+    try:
+        copy_text(text)
+    except Exception as error:
+        _log(f"#{attempt} clipboard={type(error).__name__}")
+        overlay.show_error("Ошибка копирования")
+        return
     overlay.show_done()
     beep("Glass")
     notify("Voice-Type", "Текст скопирован — нажми Cmd+V")
@@ -195,7 +201,7 @@ def on_press(key):
 
 def on_release(key):
     if key == TRIGGER_KEY:
-        # сеть не должна блокировать поток клавиатуры
+        # обработка не должна блокировать поток клавиатуры
         threading.Thread(target=stop_and_transcribe, daemon=True).start()
 
 
@@ -213,19 +219,13 @@ def demo():
     time.sleep(3)
     overlay.show_done()
     time.sleep(2.5)
-    overlay.show_error("Нет связи с сервером")
+    overlay.show_error("Речь не найдена")
     time.sleep(3.5)
     print("Демо завершено")
     os._exit(0)
 
 
 def main():
-    if not API_URL:
-        _log("VOICETYPE_URL не задан — укажи адрес сервера в .env")
-        sys.exit(1)
-    print("Voice-Type")
-    print(f"API: {API_URL}")
-    print()
     print("Правый Cmd: зажми -> говори -> отпусти")
     print("Пилюля внизу экрана показывает запись и результат")
     print()
@@ -253,6 +253,7 @@ def main():
     if "--demo" in sys.argv:
         threading.Thread(target=demo, daemon=True).start()
     else:
+        threading.Thread(target=preload, daemon=True).start()
         keyboard.Listener(on_press=on_press, on_release=on_release).start()
 
     overlay.run_forever()

@@ -9,17 +9,30 @@ APP_DIR="$HOME/Library/Application Support/VoiceType"
 PLIST_LABEL="com.voicetype.agent"
 PLIST_DST="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
 
-if [ ! -f "$SRC_DIR/.env" ]; then
-    echo "Нет файла .env — скопируй .env.example в .env и заполни:"
-    echo "  VOICETYPE_URL=http://<адрес-твоего-сервера>"
-    echo "  VOICETYPE_TOKEN=<токен>"
+if [ "$(uname -m)" != arm64 ]; then
+    echo "Нужен Mac с Apple Silicon и нативный терминал arm64."
     exit 1
 fi
-
 mkdir -p "$APP_DIR"
-cp "$SRC_DIR/voice_type.py" "$SRC_DIR/overlay.py" "$SRC_DIR/requirements.txt" "$APP_DIR/"
-cp "$SRC_DIR/.env" "$APP_DIR/.env"
-chmod 600 "$APP_DIR/.env"
+MODEL="$APP_DIR/ggml-large-v3-turbo.bin"
+SHA=1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69
+check_model() {
+    [ -f "$1" ] && [ "$(shasum -a 256 "$1" | cut -d ' ' -f1)" = "$SHA" ]
+}
+bash "$SRC_DIR/build-worker.sh" "$APP_DIR/whisper-worker.new"
+if ! check_model "$MODEL"; then
+    echo "Загрузка Whisper Large V3 Turbo (1,62 ГБ)"
+    curl --fail --location --retry 3 --output "$MODEL.part" \
+        https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+    check_model "$MODEL.part" || { echo "Не совпала контрольная сумма модели"; exit 1; }
+    mv "$MODEL.part" "$MODEL"
+fi
+"$APP_DIR/whisper-worker.new" "$MODEL" </dev/null >/dev/null || {
+    echo "Не удалось запустить Whisper с Metal"
+    exit 1
+}
+mv "$APP_DIR/whisper-worker.new" "$APP_DIR/whisper-worker"
+cp "$SRC_DIR/voice_type.py" "$SRC_DIR/local_whisper.py" "$SRC_DIR/overlay.py" "$SRC_DIR/requirements.txt" "$APP_DIR/"
 
 # brew-питоны на этом Mac ломаются на ensurepip — берём python.org 3.13, если есть
 PYTHON="/Library/Frameworks/Python.framework/Versions/3.13/bin/python3"
