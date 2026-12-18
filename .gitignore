@@ -1,12 +1,15 @@
 __pycache__/
 *.pyc
 
-# Working environment files; tracked templates stay allowed.
+# Local configuration, model weights and builds
 .env
 .env.*
-clients/mac/.env
-server/.env
-!.env.example
+.DS_Store
+ggml-*.bin
+ggml-*.bin.part
+whisper-worker
+whisper-worker.new
+VoiceType.app/
 venv/
 .venv/
 *.egg-info/

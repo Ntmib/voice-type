@@ -8,8 +8,7 @@
 
 Voice-type — голосовой ввод в стиле Wispr Flow: Mac-клиент с
 пилюлей-индикатором распознаёт речь локально через Whisper Large V3 Turbo
-на GPU (Metal). iPhone-шорткат диктует через свой сервер
-(Deepgram + LLM-пунктуация), текст приходит в буфер обмена.
+на GPU (Metal), копирует текст и вставляет его в исходное поле.
 
 ## Что читать при старте
 
@@ -22,31 +21,20 @@ Voice-type — голосовой ввод в стиле Wispr Flow: Mac-кли�
 
 ## О проекте
 
-Свой Wispr Flow без подписок: для Mac сервер не требуется. Подробное описание и установка — в `README.md`.
+Диктовка на русском для Mac с Apple Silicon. Установка — в `README.md`.
+Стек — Python 3.10+, pynput, PyAudio, PyObjC, whisper.cpp и C++17.
 
-**Стек:** Python 3.10+ (сервер: FastAPI + uvicorn + httpx; Mac-клиент:
-pynput + pyaudio + PyObjC + whisper.cpp через C++17), Deepgram nova-3 (распознавание), OpenRouter
-gemini-2.5-flash-lite (пунктуация), nginx + systemd на VPS.
+**Модули в clients/mac/**
+- `voice_type.py` — правый Cmd, запись, буфер и автовставка с проверкой фокуса.
+- `overlay.py` — индикатор записи и получение активного приложения в главном потоке.
+- `local_whisper.py` управляет процессом `whisper_worker.cpp` через stdin/stdout.
+- `build-worker.sh` собирает обработчик. `install.sh` проверяет веса и настраивает
+  автозапуск по шаблону `com.voicetype.agent.plist`.
+- `requirements.txt` — зависимости Python. `test_local.py` — тесты диктовки.
 
-**Модули:**
-- **server/** — API: POST /transcribe (аудио → Deepgram → LLM-пунктуация →
-  текст), GET /health. Один файл `main.py`.
-- **clients/mac/** — клиент: `voice_type.py` (правый Cmd, запись,
-  буфер и автовставка через Cmd+V с проверкой фокуса), `overlay.py` (пилюля с волной, AppKit в главном потоке),
-  `local_whisper.py` управляет процессом `whisper_worker.cpp` через stdin/stdout,
-  `build-worker.sh` собирает его, `install.sh` проверяет веса и настраивает launchd.
-- **clients/ios/** — инструкция сборки шортката (кода нет).
-
-**Структура:**
-```
-server/          main.py, requirements.txt, .env.example
-clients/mac/     voice_type.py, overlay.py, install.sh, local_whisper.py,
-                 whisper_worker.cpp, build-worker.sh, test_local.py,
-                 com.voicetype.agent.plist (шаблон), .env.example
-clients/ios/     README.md
-docs/            датированные спецификации (архив, не актуализировать)
-SPEC.md          первоначальная спецификация (исторический документ)
-```
+В корне — `README.md` с иллюстрацией `docs/recording.png`.
+Проверки в `.github/workflows/ci.yml` запускаются на PR и при push в main.
+Из корня проверь `python3 -m unittest discover -s clients/mac`.
 
 ## Правила
 
@@ -86,12 +74,7 @@ SPEC.md          первоначальная спецификация (исто
 | Что изменил | Что обновить |
 |---|---|
 | Новый модуль/файл/инструмент | `CLAUDE.md` (структура), `README.md` |
-| Добавил/убрал env-переменную | `server/.env.example` или `clients/mac/.env.example` + таблица в `README.md` |
-| Поменял поведение клиента или API | `README.md`; касается шортката — `clients/ios/README.md` |
-| Сменил модель распознавания/пунктуации | `README.md`, `.env.example` |
-| Изменил установку (install.sh, plist, разрешения) | `README.md` (Часть 2), `clients/ios/README.md` |
-
-`SPEC.md` и `docs/` — исторические снимки, их НЕ актуализируем.
+| Поведение диктовки, модель или установка | `README.md` |
 
 Проверка перед завершением задачи: «Я изменил структуру или поведение —
 не разошлась ли документация с реальностью?». Разошлась — права реальность,

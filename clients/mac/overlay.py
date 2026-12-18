@@ -266,7 +266,7 @@ def front_application():
     return result[0] if ready.wait(0.25) and result else None
 
 
-# --- Потокобезопасный API (можно звать из pynput/pyaudio/сетевых потоков) ---
+# --- Потокобезопасный API для клавиатуры, записи и распознавания ---
 
 def _set(state, message=""):
     AppHelper.callAfter(_overlay.setState_message_, state, message)

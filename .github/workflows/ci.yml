@@ -1,0 +1,31 @@
+name: VoiceType checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Reject local configuration and model files
+        run: |
+          if git ls-files | grep -E '(^|/)(\.env($|\.)|ggml-.*\.bin(\.part)?$|whisper-worker(\.new)?$|VoiceType\.app/)'; then
+            echo "Local files must stay out of Git."
+            exit 1
+          fi
+      - name: Check Python, launchd template and shell syntax
+        run: |
+          python3 -m compileall -q clients/mac
+          python3 -c 'import plistlib, pathlib; plistlib.loads(pathlib.Path("clients/mac/com.voicetype.agent.plist").read_bytes())'
+          bash -n clients/mac/install.sh
+          bash -n clients/mac/build-worker.sh
+      - name: Run dictation tests with simulated Mac devices
+        run: python3 -m unittest discover -s clients/mac -v
