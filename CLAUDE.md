@@ -32,7 +32,7 @@ gemini-2.5-flash-lite (пунктуация), nginx + systemd на VPS.
 - **server/** — API: POST /transcribe (аудио → Deepgram → LLM-пунктуация →
   текст), GET /health. Один файл `main.py`.
 - **clients/mac/** — клиент: `voice_type.py` (правый Cmd, запись,
-  буфер), `overlay.py` (пилюля с волной, AppKit в главном потоке),
+  буфер и автовставка через Cmd+V с проверкой фокуса), `overlay.py` (пилюля с волной, AppKit в главном потоке),
   `local_whisper.py` управляет процессом `whisper_worker.cpp` через stdin/stdout,
   `build-worker.sh` собирает его, `install.sh` проверяет веса и настраивает launchd.
 - **clients/ios/** — инструкция сборки шортката (кода нет).

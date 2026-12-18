@@ -7,6 +7,7 @@ Voice-Type Overlay — плавающая пилюля с волной, как F
 """
 
 import math
+import threading
 import time
 
 import objc
@@ -24,6 +25,7 @@ from AppKit import (
     NSScreen,
     NSStatusWindowLevel,
     NSView,
+    NSWorkspace,
     NSWindowCollectionBehaviorCanJoinAllSpaces,
     NSWindowCollectionBehaviorFullScreenAuxiliary,
     NSWindowStyleMaskBorderless,
@@ -242,6 +244,26 @@ def setup_app():
 def run_forever():
     """Отдаёт главный поток событийному циклу AppKit. Не возвращается."""
     AppHelper.runEventLoop()
+
+
+def front_application():
+    """Return only the PID and bundle ID, accessing AppKit on its main thread."""
+    ready = threading.Event()
+    result = []
+
+    def read():
+        try:
+            app = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if app is not None:
+                result.append((app.processIdentifier(), app.bundleIdentifier()))
+        finally:
+            ready.set()
+
+    if threading.current_thread() is threading.main_thread():
+        read()
+    else:
+        AppHelper.callAfter(read)
+    return result[0] if ready.wait(0.25) and result else None
 
 
 # --- Потокобезопасный API (можно звать из pynput/pyaudio/сетевых потоков) ---

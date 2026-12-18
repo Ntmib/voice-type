@@ -1,6 +1,6 @@
 """
 Voice-Type Mac Client
-Правый Command -> запись (пилюля с волной внизу экрана) -> транскрибация -> в буфер.
+Правый Command -> запись -> транскрибация -> буфер и вставка в исходное поле.
 
 Главный поток занят AppKit (overlay), клавиатура и распознавание — в фоновых потоках.
 Запуск с флагом --demo прокручивает все состояния пилюли без микрофона.
@@ -16,6 +16,8 @@ import time
 from local_whisper import Whisper, RecognitionError
 
 try:
+    import ApplicationServices as AX
+    import Quartz
     import pyaudio
     from pynput import keyboard
     from pynput.keyboard import Key
@@ -58,6 +60,7 @@ DB_FLOOR = -60.0
 LEVEL_SMOOTHING = 0.4  # EMA: чем меньше, тем плавнее волна
 
 recording = False
+recording_target = None
 audio_frames = []
 pa = pyaudio.PyAudio()
 stream = None
@@ -101,8 +104,72 @@ def _audio_callback(data, frame_count, time_info, status):
     return (None, pyaudio.paContinue)
 
 
+def _attribute(element, name):
+    status, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    return value if status == 0 else None
+
+
+def focused_target():
+    """Keep only AX references, never the contents of the field."""
+    try:
+        if not AX.AXIsProcessTrusted():
+            return None
+        system = AX.AXUIElementCreateSystemWide()
+        AX.AXUIElementSetMessagingTimeout(system, 0.15)
+        front = overlay.front_application()
+        if not front:
+            return None
+        pid, bundle = front
+        if pid <= 0:
+            return None
+        app = AX.AXUIElementCreateApplication(pid)
+        window = _attribute(app, "AXFocusedWindow")
+        field = _attribute(app, "AXFocusedUIElement")
+        if window is None:
+            return None
+        if field is not None and _attribute(field, "AXSubrole") == "AXSecureTextField":
+            return None
+        role = _attribute(field, "AXRole") if field is not None else None
+        if bundle == "com.openai.codex" and role in (None, "AXGroup", "AXWebArea", "AXWindow"):
+            # Codex sometimes exposes only the window. Any click or key press
+            # invalidates this fallback. Right Cmd emits flagsChanged, not keyDown.
+            counts = tuple(Quartz.CGEventSourceCounterForEventType(
+                Quartz.kCGEventSourceStateCombinedSessionState, kind
+            ) for kind in (Quartz.kCGEventKeyDown, Quartz.kCGEventLeftMouseDown,
+                           Quartz.kCGEventRightMouseDown, Quartz.kCGEventOtherMouseDown))
+            return pid, window, counts
+        if not role:
+            return None
+        if role not in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"):
+            if _attribute(field, "AXSelectedTextRange") is None:
+                return None
+        return pid, window, field
+    except Exception as error:
+        _log(f"#{attempt} focus={type(error).__name__}")
+        return None
+
+
+def paste_if_unchanged(target):
+    """Send only Cmd+V to the original process, never to the global event tap."""
+    if target is None:
+        return False
+    try:
+        if focused_target() != target:
+            return False
+        events = [Quartz.CGEventCreateKeyboardEvent(None, 9, down)
+                  for down in (True, False)]  # kVK_ANSI_V
+        for event in events:
+            Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+        for event in events:
+            Quartz.CGEventPostToPid(target[0], event)
+        return True
+    except Exception as error:
+        _log(f"#{attempt} paste={type(error).__name__}")
+        return False
+
+
 def start_recording():
-    global recording, audio_frames, stream, _smoothed_level, attempt
+    global recording, audio_frames, stream, _smoothed_level, attempt, recording_target
     with _lock:
         if recording or busy:
             return
@@ -121,13 +188,17 @@ def start_recording():
         overlay.show_error("Микрофон недоступен")
         notify("Voice-Type", "Микрофон недоступен")
         return
+    recording_target = focused_target()
+    mode = "none" if not recording_target else (
+        "window" if isinstance(recording_target[2], tuple) else "field")
+    _log(f"#{attempt} target={mode}")
     overlay.show_recording()
     beep("Tink")
     print("\U0001f399 Запись...")
 
 
 def stop_and_transcribe():
-    global recording, stream, busy, audio_frames
+    global recording, stream, busy, audio_frames, recording_target
     with _lock:
         if not recording:
             return
@@ -141,12 +212,13 @@ def stop_and_transcribe():
             stream.close()
         pcm = b"".join(audio_frames)
         audio_frames.clear()
-        recognize_and_copy(pcm)
+        recognize_and_copy(pcm, recording_target)
     except Exception as error:
         _log(f"#{attempt} capture={type(error).__name__}")
         overlay.show_error("Ошибка записи")
     finally:
         stream = None
+        recording_target = None
         audio_frames.clear()
         with _lock:
             busy = False
@@ -158,7 +230,7 @@ def copy_text(text):
                    env={**os.environ, "LC_ALL": "en_US.UTF-8"}, timeout=5)
 
 
-def recognize_and_copy(pcm):
+def recognize_and_copy(pcm, target=None):
     duration = len(pcm) / (RATE * 2)
     peak = max((_chunk_level(pcm[i:i + CHUNK * 2])
                 for i in range(0, len(pcm), CHUNK * 2)), default=0)
@@ -189,9 +261,13 @@ def recognize_and_copy(pcm):
         _log(f"#{attempt} clipboard={type(error).__name__}")
         overlay.show_error("Ошибка копирования")
         return
-    overlay.show_done()
+    sent = paste_if_unchanged(target)
+    _log(f"#{attempt} paste={'sent' if sent else 'clipboard-only'}")
+    message = "Готово" if sent else overlay.DONE_MESSAGE
+    overlay.show_done("✓  " + message)
     beep("Glass")
-    notify("Voice-Type", overlay.DONE_MESSAGE)
+    if not sent:
+        notify("Voice-Type", message)
 
 
 def on_press(key):

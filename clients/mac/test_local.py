@@ -12,9 +12,11 @@ def load_client():
     spec = importlib.util.spec_from_file_location("client", Path(__file__).with_name("voice_type.py"))
     client = importlib.util.module_from_spec(spec)
     with patch.dict("sys.modules", {name: Mock() for name in
-                                    ("overlay", "pyaudio", "pynput", "pynput.keyboard")}):
+                                    ("overlay", "pyaudio", "pynput", "pynput.keyboard",
+                                     "ApplicationServices", "Quartz")}):
         spec.loader.exec_module(client)
     client._log = Mock()
+    client.overlay.DONE_MESSAGE = "Готово, вставляй текст"
     client.copy_text = Mock()
     client.notify = Mock()
     client.beep = Mock()
@@ -57,6 +59,46 @@ class DictationTests(unittest.TestCase):
         c.recognize_and_copy(self.audio)
         c.overlay.show_done.assert_not_called()
         c.overlay.show_error.assert_called_with("Ошибка копирования")
+
+    def test_paste_only_into_original_field(self):
+        c = self.client
+        target = (42, "window", "field")
+        c.focused_target = Mock(return_value=target)
+        c.engine.recognize.return_value = "Текст"
+        c.recognize_and_copy(self.audio, target)
+        c.copy_text.assert_called_once_with("Текст")
+        self.assertEqual([x.args for x in c.Quartz.CGEventCreateKeyboardEvent.call_args_list],
+                         [(None, 9, True), (None, 9, False)])
+        self.assertEqual([x.args[0] for x in c.Quartz.CGEventPostToPid.call_args_list], [42, 42])
+        c.overlay.show_done.assert_called_with("✓  Готово")
+
+    def test_changed_focus_only_copies(self):
+        c = self.client
+        c.overlay.DONE_MESSAGE = "Готово, вставляй текст"
+        c.engine.recognize.return_value = "Текст"
+        for current in (None, (43, 1, 2), (42, 3, 2), (42, 1, 4)):
+            c.focused_target = Mock(return_value=current)
+            c.recognize_and_copy(self.audio, (42, 1, 2))
+        c.Quartz.CGEventPostToPid.assert_not_called()
+        self.assertEqual(c.copy_text.call_count, 4)
+        c.overlay.show_done.assert_called_with("✓  Готово, вставляй текст")
+
+    def test_password_field_is_skipped(self):
+        c = self.client
+        c.overlay.front_application.return_value = (42, "com.openai.codex")
+        c._attribute = Mock(side_effect=["window", "field", "AXSecureTextField"])
+        self.assertIsNone(c.focused_target())
+
+    def test_codex_window_fallback_cancelled_by_input(self):
+        c = self.client
+        c.overlay.front_application.return_value = (42, "com.openai.codex")
+        c._attribute = Mock(side_effect=["window", None] * 4)
+        c.Quartz.CGEventSourceCounterForEventType.side_effect = [1, 2, 3, 4] * 2 + [1, 3, 3, 4]
+        target = c.focused_target()
+        self.assertTrue(c.paste_if_unchanged(target))
+        self.assertFalse(c.paste_if_unchanged(target))
+        c.overlay.front_application.return_value = (42, "other")
+        self.assertIsNone(c.focused_target())
 
     def test_reentry_during_recognition(self):
         c = self.client
