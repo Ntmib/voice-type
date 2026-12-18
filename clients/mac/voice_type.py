@@ -191,7 +191,7 @@ def recognize_and_copy(pcm):
         return
     overlay.show_done()
     beep("Glass")
-    notify("Voice-Type", "Текст скопирован — нажми Cmd+V")
+    notify("Voice-Type", overlay.DONE_MESSAGE)
 
 
 def on_press(key):

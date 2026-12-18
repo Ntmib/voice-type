@@ -39,6 +39,7 @@ BAR_COUNT, BAR_WIDTH, BAR_GAP = 15, 3.0, 2.0
 BAR_MIN, BAR_MAX = 4.0, 28.0
 
 HIDDEN, RECORDING, PROCESSING, DONE, ERROR = range(5)
+DONE_MESSAGE = "Готово, вставляй текст"
 
 
 class WaveView(NSView):
@@ -66,19 +67,48 @@ class WaveView(NSView):
         elif self.state in (DONE, ERROR):
             self._draw_message(bounds)
 
+    def _draw_mic(self, bounds):
+        x, y = 35, bounds.size.height / 2
+        # A soft halo follows the voice. The glyph stays still for readability.
+        radius = 15 + 4 * self.level
+        NSColor.colorWithCalibratedRed_green_blue_alpha_(1, 0.30, 0.36, 0.24).set()
+        NSBezierPath.bezierPathWithOvalInRect_(
+            NSMakeRect(x - radius, y - radius, 2 * radius, 2 * radius)
+        ).fill()
+        NSColor.colorWithCalibratedRed_green_blue_alpha_(0.96, 0.23, 0.30, 1).set()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x - 15, y - 15, 30, 30)).fill()
+        NSColor.whiteColor().set()
+        NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            NSMakeRect(x - 3.25, y - 2, 6.5, 11), 3.25, 3.25
+        ).fill()
+        stand = NSBezierPath.bezierPath()
+        stand.setLineWidth_(1.65)
+        stand.setLineCapStyle_(1)  # round
+        stand.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_(
+            (x, y + 1), 6, 180, 360
+        )
+        stand.moveToPoint_((x, y - 5))
+        stand.lineToPoint_((x, y - 8))
+        stand.moveToPoint_((x - 3, y - 8))
+        stand.lineToPoint_((x + 3, y - 8))
+        stand.stroke()
+
     def _draw_bars(self, bounds):
         t = time.monotonic()
-        total = BAR_COUNT * BAR_WIDTH + (BAR_COUNT - 1) * BAR_GAP
-        x = (bounds.size.width - total) / 2
+        recording = self.state == RECORDING
+        count = 29 if recording else BAR_COUNT
+        total = count * BAR_WIDTH + (count - 1) * BAR_GAP
+        x = (bounds.size.width - total + (46 if recording else 0)) / 2
         mid_y = bounds.size.height / 2
-        center = (BAR_COUNT - 1) / 2
+        center = (count - 1) / 2
 
-        if self.state == RECORDING:
+        if recording:
+            self._draw_mic(bounds)
             NSColor.whiteColor().set()
         else:
             NSColor.colorWithCalibratedWhite_alpha_(0.65, 1.0).set()
 
-        for i in range(BAR_COUNT):
+        for i in range(count):
             # буст к центру: крайние столбики ниже, как у VoiceInk
             boost = 1.0 - 0.6 * (abs(i - center) / center)
             if self.state == RECORDING:
@@ -94,10 +124,12 @@ class WaveView(NSView):
 
     def _draw_message(self, bounds):
         color = (
-            NSColor.systemGreenColor() if self.state == DONE else NSColor.systemRedColor()
+            NSColor.colorWithCalibratedRed_green_blue_alpha_(0.42, 0.94, 0.88, 1)
+            if self.state == DONE else NSColor.systemRedColor()
         )
         attrs = {
-            NSFontAttributeName: NSFont.systemFontOfSize_(13),
+            NSFontAttributeName: (NSFont.systemFontOfSize_weight_(14, 0.23)
+                                  if self.state == DONE else NSFont.systemFontOfSize_(13)),
             NSForegroundColorAttributeName: color,
         }
         text = objc.lookUpClass("NSString").stringWithString_(self.message)
@@ -179,7 +211,7 @@ class _Overlay(NSObject):
         self._show()
         if state in (DONE, ERROR):
             self._cancel_hide()
-            delay = 1.5 if state == DONE else 2.5
+            delay = 2.2 if state == DONE else 2.5
             self.hide_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
                 delay, self, "hidePanel:", None, False
             )
@@ -230,7 +262,7 @@ def show_processing():
     _set(PROCESSING)
 
 
-def show_done(text="✓  Cmd+V"):
+def show_done(text="✓  " + DONE_MESSAGE):
     _set(DONE, text)
 
 
