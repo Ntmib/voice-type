@@ -16,6 +16,7 @@ from AppKit import (
     NSApplicationActivationPolicyAccessory,
     NSBackingStoreBuffered,
     NSBezierPath,
+    NSButton,
     NSColor,
     NSFont,
     NSFontAttributeName,
@@ -32,9 +33,11 @@ from AppKit import (
     NSWindowStyleMaskNonactivatingPanel,
 )
 from Foundation import NSObject, NSTimer
+from Foundation import NSAttributedString
 from PyObjCTools import AppHelper
 
-PILL_WIDTH, PILL_HEIGHT = 230, 44
+PILL_WIDTH, PILL_HEIGHT = 270, 44
+CANCEL_WIDTH = 40
 BOTTOM_MARGIN = 24
 
 BAR_COUNT, BAR_WIDTH, BAR_GAP = 15, 3.0, 2.0
@@ -100,7 +103,7 @@ class WaveView(NSView):
         recording = self.state == RECORDING
         count = 29 if recording else BAR_COUNT
         total = count * BAR_WIDTH + (count - 1) * BAR_GAP
-        x = (bounds.size.width - total + (46 if recording else 0)) / 2
+        x = (bounds.size.width - CANCEL_WIDTH - total + (46 if recording else 0)) / 2
         mid_y = bounds.size.height / 2
         center = (count - 1) / 2
 
@@ -172,11 +175,31 @@ class _Overlay(NSObject):
         )
 
         self.view = WaveView.alloc().initWithFrame_(rect)
+        self.cancel_button = NSButton.alloc().initWithFrame_(
+            NSMakeRect(PILL_WIDTH - CANCEL_WIDTH, 6, 32, 32)
+        )
+        self.cancel_button.setBordered_(False)
+        self.cancel_button.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(
+            "×", {NSFontAttributeName: NSFont.systemFontOfSize_(24),
+                  NSForegroundColorAttributeName: NSColor.whiteColor()}
+        ))
+        self.cancel_button.setToolTip_("Отменить диктовку и перезапустить VoiceType")
+        self.cancel_button.setAccessibilityLabel_("Отменить диктовку и перезапустить VoiceType")
+        self.cancel_button.setTarget_(self)
+        self.cancel_button.setAction_("cancelRecording:")
+        self.cancel_button.setHidden_(True)
+        self.view.addSubview_(self.cancel_button)
         panel.setContentView_(self.view)
         self.panel = panel
         self.timer = None
         self.hide_timer = None
+        self.cancel_callback = None
         return self
+
+    def cancelRecording_(self, _sender):
+        if self.view.state in (RECORDING, PROCESSING) and self.cancel_callback:
+            self.hidePanel_(None)
+            self.cancel_callback()
 
     def _position(self):
         screen = NSScreen.mainScreen()
@@ -207,6 +230,9 @@ class _Overlay(NSObject):
     def setState_message_(self, state, message):
         self.view.state = state
         self.view.message = message
+        can_cancel = state in (RECORDING, PROCESSING) and self.cancel_callback is not None
+        self.cancel_button.setHidden_(not can_cancel)
+        self.panel.setIgnoresMouseEvents_(not can_cancel)
         if state == HIDDEN:
             self.hidePanel_(None)
             return
@@ -227,18 +253,21 @@ class _Overlay(NSObject):
             self.timer.invalidate()
             self.timer = None
         self.view.state = HIDDEN
+        self.cancel_button.setHidden_(True)
+        self.panel.setIgnoresMouseEvents_(True)
         self.panel.orderOut_(None)
 
 
 _overlay = None
 
 
-def setup_app():
+def setup_app(cancel_callback=None):
     """Вызвать один раз из главного потока до run_forever()."""
     global _overlay
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     _overlay = _Overlay.alloc().init()
+    _overlay.cancel_callback = cancel_callback
 
 
 def run_forever():

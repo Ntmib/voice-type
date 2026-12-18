@@ -54,6 +54,7 @@ TRIGGER_KEY = Key.cmd_r
 
 RATE, CHANNELS, CHUNK = 16000, 1, 1024
 FORMAT = pyaudio.paInt16
+AUDIO_STOP_TIMEOUT = 2.0
 
 # Нормализация громкости для волны: окно -60..0 dB -> 0..1 (как у VoiceInk)
 DB_FLOOR = -60.0
@@ -97,6 +98,8 @@ def _chunk_level(data):
 
 def _audio_callback(data, frame_count, time_info, status):
     global _smoothed_level
+    if not recording:
+        return (None, pyaudio.paContinue)
     audio_frames.append(data)
     level = _chunk_level(data)
     _smoothed_level += LEVEL_SMOOTHING * (level - _smoothed_level)
@@ -226,15 +229,8 @@ def start_recording():
     print("\U0001f399 Запись...")
 
 
-def stop_and_transcribe():
-    global recording, stream, busy, audio_frames, recording_target
-    with _lock:
-        if not recording:
-            return
-        recording = False
-        busy = True
+def _close_microphone():
     try:
-        time.sleep(0.1)
         try:
             try:
                 stream.stop_stream()
@@ -242,13 +238,50 @@ def stop_and_transcribe():
                 stream.close()
         finally:
             _release_audio()
-        pcm = b"".join(audio_frames)
-        audio_frames.clear()
+    except Exception as error:
+        _log(f"#{attempt} audio_cleanup={type(error).__name__}")
+
+
+def restart_client():
+    """Replace the process without changing the app bundle or permissions."""
+    os.execv(sys.executable, [sys.executable, "-u", *sys.argv])
+
+
+def cancel_recording():
+    _log(f"#{attempt} cancelled from overlay")
+    restart_client()
+
+
+def stop_and_transcribe():
+    global recording, stream, busy, audio_frames, recording_target
+    with _lock:
+        if not recording:
+            return
+        recording = False
+        busy = True
+    # CoreAudio can deadlock while stopping an input. Preserve the captured
+    # audio first, then give cleanup a bounded time to finish.
+    pcm = b"".join(audio_frames)
+    audio_frames.clear()
+    overlay.show_processing()
+    cleanup = threading.Thread(target=_close_microphone, daemon=True)
+    cleanup.start()
+    cleanup.join(AUDIO_STOP_TIMEOUT)
+    stalled = cleanup.is_alive()
+    if stalled:
+        _log(f"#{attempt} audio_stop_timeout")
+    try:
         recognize_and_copy(pcm, recording_target)
     except Exception as error:
         _log(f"#{attempt} capture={type(error).__name__}")
         overlay.show_error("Ошибка записи")
     finally:
+        if stalled and cleanup.is_alive():
+            _log(f"#{attempt} restarting after audio_stop_timeout")
+            # Replace this process after recognition, retaining the existing
+            # applet, permissions and clipboard. A native deadlock cannot be
+            # safely cancelled from another Python thread.
+            restart_client()
         stream = None
         recording_target = None
         audio_frames.clear()
@@ -356,7 +389,7 @@ def main():
     except Exception as e:
         _log(f"Не удалось проверить разрешения: {e}")
 
-    overlay.setup_app()
+    overlay.setup_app(cancel_recording)
 
     if "--demo" in sys.argv:
         threading.Thread(target=demo, daemon=True).start()

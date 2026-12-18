@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -140,6 +141,36 @@ class DictationTests(unittest.TestCase):
             self.assertEqual(backend.open.call_args.kwargs["input_device_index"], index)
             c.stop_and_transcribe()
             backend.terminate.assert_called_once()
+
+    def test_stalled_microphone_stop_still_recognizes_and_restarts(self):
+        c = self.client
+        c.start_recording()
+        c.audio_frames.append(self.audio)
+        c.engine.recognize.return_value = "Текст"
+        release = threading.Event()
+        closed = threading.Event()
+        c.stream.stop_stream.side_effect = lambda: release.wait(5)
+        c.stream.close.side_effect = closed.set
+        c.AUDIO_STOP_TIMEOUT = 0.01
+        with patch.object(c.os, "execv", side_effect=SystemExit) as restart:
+            try:
+                with self.assertRaises(SystemExit):
+                    c.stop_and_transcribe()
+                c.engine.recognize.assert_called_once_with(self.audio)
+                c.copy_text.assert_called_once_with("Текст")
+                restart.assert_called_once()
+            finally:
+                release.set()
+                self.assertTrue(closed.wait(1))
+
+    def test_cancel_restarts_without_recognition(self):
+        c = self.client
+        c.start_recording()
+        with patch.object(c, "restart_client") as restart:
+            c.cancel_recording()
+            restart.assert_called_once()
+        c.engine.recognize.assert_not_called()
+        c.copy_text.assert_not_called()
 
     def test_unavailable_input_stops_after_one_retry(self):
         c = self.client
